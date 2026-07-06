@@ -145,15 +145,23 @@
     if (!isDrawing) return;
     isDrawing = false;
     const p = getMousePos(e);
-    const w = Math.abs(p.x - startX);
-    const h = Math.abs(p.y - startY);
-    // 最小区域 5x5
-    if (w > 5 && h > 5) {
+    const canvasW = Math.abs(p.x - startX);
+    const canvasH = Math.abs(p.y - startY);
+    // 最小区域 5x5 (Canvas 显示坐标)
+    if (canvasW > 5 && canvasH > 5) {
+      // 先换算到原图像素（左上角坐标系）
+      const rectLeft = Math.round(Math.min(startX, p.x) / scale);
+      const rectTop = Math.round(Math.min(startY, p.y) / scale);
+      const w = Math.round(canvasW / scale);
+      const h = Math.round(canvasH / scale);
+      // 再换算到「图片右下角」为原点的坐标：
+      //   x = 原图宽  - (rect_left + w)
+      //   y = 原图高  - (rect_top + h)
       const region = {
-        x: Math.round(Math.min(startX, p.x) / scale),
-        y: Math.round(Math.min(startY, p.y) / scale),
-        w: Math.round(w / scale),
-        h: Math.round(h / scale)
+        x: imgWidth - rectLeft - w,
+        y: imgHeight - rectTop - h,
+        w: w,
+        h: h
       };
       regions.push(region);
       updateRegionList();
@@ -164,10 +172,15 @@
   function drawAll() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    // 画已标注区域
+    // 画已标注区域（region 存的是「图片右下角」为原点的坐标）
     regions.forEach((r, i) => {
-      const x = r.x * scale, y = r.y * scale;
-      const w = r.w * scale, h = r.h * scale;
+      // rect 在原图坐标（左上角系）下的位置
+      const rectLeft = imgWidth - r.x - r.w;
+      const rectTop = imgHeight - r.y - r.h;
+      const x = rectLeft * scale;
+      const y = rectTop * scale;
+      const w = r.w * scale;
+      const h = r.h * scale;
       // 半透明红色遮罩
       ctx.fillStyle = 'rgba(220, 38, 38, 0.35)';
       ctx.fillRect(x, y, w, h);
@@ -184,15 +197,19 @@
 
   function updateRegionList() {
     if (regions.length === 0) {
-      regionList.innerHTML = '<p style="font-size:12px;color:#64748b;padding:8px 0;">暂无标注</p>';
+      regionList.innerHTML =
+        '<p style="font-size:12px;color:#64748b;padding:8px 0;">暂无标注</p>' +
+        '<p style="font-size:11px;color:#475569;padding:4px 0;">坐标以图片右下角为原点，x/y 为矩形右下角相对图片右下角的像素偏移（左 / 上为正）。</p>';
       return;
     }
-    regionList.innerHTML = regions.map((r, i) => `
-      <div class="region-item">
-        <span>#${i + 1} &nbsp; x:${r.x} y:${r.y} w:${r.w} h:${r.h}</span>
-        <button class="del" onclick="removeRegion(${i})" title="删除">×</button>
-      </div>
-    `).join('');
+    regionList.innerHTML =
+      '<p style="font-size:11px;color:#94a3b8;padding:0 0 6px;">坐标以图片右下角为原点（左 / 上为正）</p>' +
+      regions.map((r, i) => `
+        <div class="region-item">
+          <span>#${i + 1} &nbsp; x:${r.x} y:${r.y} w:${r.w} h:${r.h}</span>
+          <button class="del" onclick="removeRegion(${i})" title="删除">×</button>
+        </div>
+      `).join('');
   }
 
   window.removeRegion = function (idx) {

@@ -49,6 +49,15 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 # 数据模型
 # ---------------------------------------------------------------------------
 class Region(BaseModel):
+    """
+    水印区域矩形。
+
+    采用「图片右下角」为原点的绝对像素坐标系：
+      - 起点为图片右下角 (image_width, image_height)，x 向左为正、y 向上为正
+      - x、y 均为绝对像素值（不是相对原图尺寸的比例）
+      - w、h 为矩形宽高，与原点方向无关，沿 x/y 增加方向铺开
+      - 与目标图的实际尺寸无关，仅当样图与目标图的「水印位置」一致时效果最佳
+    """
     x: int
     y: int
     w: int
@@ -66,15 +75,23 @@ class ProcessRequest(BaseModel):
 # 工具函数
 # ---------------------------------------------------------------------------
 def build_mask(width: int, height: int, regions: List[Region]) -> np.ndarray:
-    """生成黑白 mask（水印区域白色 255）"""
+    """
+    生成黑白 mask（水印区域白色 255）。
+
+    regions 里的矩形采用「图片右下角」为原点的绝对像素坐标：
+      - (x, y) 是矩形右下角相对图片右下角的偏移（向左、向上为正）
+      - w、h 是矩形宽高，向左 / 向上铺开
+    这里转换为 OpenCV 通用 mask 坐标（左上角为原点、y 朝下）后再写入 mask。
+    """
     mask = np.zeros((height, width), dtype=np.uint8)
     for r in regions:
-        x1 = max(0, r.x)
-        y1 = max(0, r.y)
-        x2 = min(width, r.x + r.w)
-        y2 = min(height, r.y + r.h)
-        if x2 > x1 and y2 > y1:
-            mask[y1:y2, x1:x2] = 255
+        # 右下角为参考点 → 矩形在原图中按左上角坐标系下是 (W - x - w, H - y - h) ~ (W - x, H - y)
+        rect_x1 = max(0, width - r.x - r.w)
+        rect_y1 = max(0, height - r.y - r.h)
+        rect_x2 = min(width, width - r.x)
+        rect_y2 = min(height, height - r.y)
+        if rect_x2 > rect_x1 and rect_y2 > rect_y1:
+            mask[rect_y1:rect_y2, rect_x1:rect_x2] = 255
     return mask
 
 
