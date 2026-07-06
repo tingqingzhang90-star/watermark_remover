@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>水印批量去除工具</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header>
+  <span class="logo">🧽</span>
+  <h1>水印批量去除工具</h1>
+  <span class="sub">标注水印区域 · 批量处理 · OpenCV Inpainting</span>
+</header>
+
+<div class="container">
+
+  <!-- ============ 左侧：样图标注 ============ -->
+  <div class="panel-left">
+
+    <!-- Step 1: 上传样图 -->
+    <div class="card">
+      <h2>① 上传样图</h2>
+      <div class="upload-zone" id="uploadZone">
+        <p>📎 点击此处或拖拽图片到此处上传</p>
+        <p>上传一张包含水印的图片作为标注样图</p>
+        <input type="file" id="fileInput" accept="image/*" style="display:none">
+      </div>
+    </div>
+
+    <!-- Step 2: 标注水印区域 -->
+    <div class="card">
+      <h2>② 标注水印区域</h2>
+      <p class="hint">在样图上用鼠标拖拽框选水印区域，可标注多个区域。红色框为已标注区域。</p>
+      <div id="canvasContainer">
+        <div class="canvas-placeholder" id="canvasPlaceholder">请先上传样图</div>
+      </div>
+
+      <div style="margin-top:14px;">
+        <strong style="font-size:13px;color:#cbd5e1;">已标注区域：</strong>
+        <div class="region-list" id="regionList">
+          <p style="font-size:12px;color:#64748b;padding:8px 0;">暂无标注</p>
+        </div>
+        <button class="btn btn-secondary" id="clearRegionsBtn" style="margin-top:8px;">清除所有标注</button>
+      </div>
+    </div>
+
+    <!-- Step 4: 结果预览 -->
+    <div class="card" id="resultCard" style="display:none;">
+      <h2>④ 处理结果</h2>
+      <div style="display:flex;gap:10px;margin-bottom:14px;">
+        <button class="btn btn-secondary" onclick="loadResults()">🔄 刷新</button>
+        <a class="btn btn-secondary" href="/api/download-all" style="text-decoration:none;">📦 打包下载全部</a>
+      </div>
+      <div class="result-grid" id="resultGrid"></div>
+    </div>
+
+  </div>
+
+  <!-- ============ 右侧：控制面板 ============ -->
+  <div class="panel-right">
+
+    <!-- Step 3: 批量处理设置 -->
+    <div class="card">
+      <h2>③ 批量处理设置</h2>
+
+      <div class="form-group">
+        <label>图片文件夹路径（可选）</label>
+        <input type="text" id="folderPath" placeholder="留空则仅处理上方上传的样图">
+        <p class="hint">填入文件夹路径将批量处理其中所有图片；留空则仅去除上传的这一张样图</p>
+      </div>
+
+      <div class="form-group">
+        <label>去水印算法</label>
+        <select id="algorithm">
+          <option value="lama">LaMa AI 模型（推荐，质量最高）</option>
+          <option value="telea">OpenCV TELEA（快速，小区域）</option>
+          <option value="ns">OpenCV Navier-Stokes（中等质量）</option>
+        </select>
+        <p class="hint" id="algoHint">LaMa 是 SOTA 深度学习模型，效果远超传统算法。首次运行会自动下载模型（约200MB）</p>
+      </div>
+
+      <div class="form-group" id="radiusGroup">
+        <label>修复半径（仅 OpenCV）</label>
+        <div class="range-row">
+          <input type="range" id="radius" min="1" max="20" value="5">
+          <span class="range-val" id="radiusVal">5</span>
+        </div>
+        <p class="hint">越大修复范围越广但可能模糊，通常 3-8 为宜</p>
+      </div>
+
+      <div class="form-group" id="iopaintStatus" style="display:none;">
+        <div id="iopaintMsg" style="padding:8px 12px;border-radius:6px;font-size:13px;"></div>
+      </div>
+
+      <button class="btn btn-primary" id="processBtn">
+        🚀 开始去水印
+      </button>
+
+      <div class="progress-wrap" id="progressWrap" style="display:none;">
+        <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+        <p class="progress-text" id="progressText">准备中...</p>
+      </div>
+
+      <div style="margin-top:16px;padding:12px;background:#0f172a;border-radius:8px;border-left:3px solid #3b82f6;">
+        <p style="font-size:12px;color:#94a3b8;line-height:1.6;">
+          <strong style="color:#60a5fa;">使用流程：</strong><br>
+          1. 上传一张含水印的样图<br>
+          2. 在样图上框选水印区域（可多个）<br>
+          3. 填入需批量处理的图片文件夹路径（可选，留空则仅处理该样图）<br>
+          4. 点击"开始去水印"<br>
+          <span style="color:#fbbf24;">⚠ 批量处理时水印位置应与样图基本一致</span>
+        </p>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/static/script.js"></script>
+</body>
+</html>

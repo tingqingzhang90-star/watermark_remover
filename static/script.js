@@ -1,0 +1,325 @@
+/* =========================================================================
+ * 水印批量去除工具 - 前端逻辑
+ * 功能：样图上传、Canvas 拖拽标注、批量处理调用、结果预览
+ * ======================================================================== */
+(function () {
+  'use strict';
+
+  // ---- DOM ----
+  const $ = id => document.getElementById(id);
+  const uploadZone = $('uploadZone');
+  const fileInput = $('fileInput');
+  const canvasContainer = $('canvasContainer');
+  const canvasPlaceholder = $('canvasPlaceholder');
+  const regionList = $('regionList');
+  const clearRegionsBtn = $('clearRegionsBtn');
+  const folderPath = $('folderPath');
+  const algorithm = $('algorithm');
+  const radius = $('radius');
+  const radiusVal = $('radiusVal');
+  const processBtn = $('processBtn');
+  const progressWrap = $('progressWrap');
+  const progressFill = $('progressFill');
+  const progressText = $('progressText');
+  const resultCard = $('resultCard');
+  const resultGrid = $('resultGrid');
+  const toastEl = $('toast');
+
+  // ---- 状态 ----
+  let regions = [];        // 已标注的水印区域
+  let imgWidth = 0;        // 样图原始宽度
+  let imgHeight = 0;       // 样图原始高度
+  let canvas = null;
+  let ctx = null;
+  let img = null;          // Image 对象
+  let scale = 1;            // Canvas 显示缩放比例
+  let isDrawing = false;
+  let startX = 0, startY = 0;
+
+  // ---- Toast ----
+  function toast(msg, type) {
+    toastEl.textContent = msg;
+    toastEl.className = 'toast show toast-' + (type || 'success');
+    setTimeout(() => { toastEl.className = 'toast'; }, 3500);
+  }
+
+  // ---- Step 1: 上传样图 ----
+  uploadZone.addEventListener('click', () => fileInput.click());
+  uploadZone.addEventListener('dragover', e => {
+    e.preventDefault(); uploadZone.style.borderColor = '#3b82f6';
+  });
+  uploadZone.addEventListener('dragleave', () => {
+    uploadZone.style.borderColor = '#475569';
+  });
+  uploadZone.addEventListener('drop', e => {
+    e.preventDefault();
+    uploadZone.style.borderColor = '#475569';
+    const f = e.dataTransfer.files[0];
+    if (f) uploadSample(f);
+  });
+  fileInput.addEventListener('change', e => {
+    const f = e.target.files[0];
+    if (f) uploadSample(f);
+  });
+
+  async function uploadSample(file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const res = await fetch('/api/upload-sample', { method: 'POST', body: fd });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || '上传失败');
+      }
+      const data = await res.json();
+      imgWidth = data.width;
+      imgHeight = data.height;
+      regions = [];
+      loadSampleImage();
+      toast('样图上传成功：' + data.width + '×' + data.height, 'success');
+    } catch (e) {
+      toast('上传失败：' + e.message, 'error');
+    }
+  }
+
+  // ---- Step 2: 加载样图并初始化 Canvas ----
+  function loadSampleImage() {
+    if (canvasPlaceholder) canvasPlaceholder.style.display = 'none';
+    canvasContainer.innerHTML = '';
+
+    canvas = document.createElement('canvas');
+    ctx = canvas.getContext('2d');
+
+    img = new Image();
+    img.onload = function () {
+      // 计算 Canvas 显示尺寸（最大宽度 800）
+      const maxW = 800;
+      scale = Math.min(1, maxW / imgWidth);
+      canvas.width = imgWidth * scale;
+      canvas.height = imgHeight * scale;
+      canvas.id = 'annotateCanvas';
+      canvasContainer.appendChild(canvas);
+      drawAll();
+      bindCanvasEvents();
+      updateRegionList();
+    };
+    img.src = '/api/sample-image?t=' + Date.now();
+  }
+
+  function bindCanvasEvents() {
+    canvas.onmousedown = onMouseDown;
+    canvas.onmousemove = onMouseMove;
+    canvas.onmouseup = onMouseUp;
+    canvas.onmouseleave = onMouseUp;
+  }
+
+  function getMousePos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: Math.round((e.clientX - rect.left) * (canvas.width / rect.width)),
+      y: Math.round((e.clientY - rect.top) * (canvas.height / rect.height))
+    };
+  }
+
+  function onMouseDown(e) {
+    isDrawing = true;
+    const p = getMousePos(e);
+    startX = p.x;
+    startY = p.y;
+  }
+
+  function onMouseMove(e) {
+    if (!isDrawing) return;
+    const p = getMousePos(e);
+    drawAll();
+    // 画当前拖拽中的框
+    ctx.strokeStyle = '#3b82f6';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(Math.min(startX, p.x), Math.min(startY, p.y),
+                   Math.abs(p.x - startX), Math.abs(p.y - startY));
+    ctx.setLineDash([]);
+  }
+
+  function onMouseUp(e) {
+    if (!isDrawing) return;
+    isDrawing = false;
+    const p = getMousePos(e);
+    const w = Math.abs(p.x - startX);
+    const h = Math.abs(p.y - startY);
+    // 最小区域 5x5
+    if (w > 5 && h > 5) {
+      const region = {
+        x: Math.round(Math.min(startX, p.x) / scale),
+        y: Math.round(Math.min(startY, p.y) / scale),
+        w: Math.round(w / scale),
+        h: Math.round(h / scale)
+      };
+      regions.push(region);
+      updateRegionList();
+    }
+    drawAll();
+  }
+
+  function drawAll() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    // 画已标注区域
+    regions.forEach((r, i) => {
+      const x = r.x * scale, y = r.y * scale;
+      const w = r.w * scale, h = r.h * scale;
+      // 半透明红色遮罩
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.35)';
+      ctx.fillRect(x, y, w, h);
+      // 红色边框
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, w, h);
+      // 编号
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText('#' + (i + 1), x + 4, y + 16);
+    });
+  }
+
+  function updateRegionList() {
+    if (regions.length === 0) {
+      regionList.innerHTML = '<p style="font-size:12px;color:#64748b;padding:8px 0;">暂无标注</p>';
+      return;
+    }
+    regionList.innerHTML = regions.map((r, i) => `
+      <div class="region-item">
+        <span>#${i + 1} &nbsp; x:${r.x} y:${r.y} w:${r.w} h:${r.h}</span>
+        <button class="del" onclick="removeRegion(${i})" title="删除">×</button>
+      </div>
+    `).join('');
+  }
+
+  window.removeRegion = function (idx) {
+    regions.splice(idx, 1);
+    updateRegionList();
+    drawAll();
+  };
+
+  clearRegionsBtn.onclick = function () {
+    regions = [];
+    updateRegionList();
+    if (canvas) drawAll();
+  };
+
+  // ---- Step 3: 批量处理 ----
+  radius.oninput = () => { radiusVal.textContent = radius.value; };
+
+  // 算法切换时显示/隐藏半径设置
+  const algorithmEl = $('algorithm');
+  const radiusGroup = $('radiusGroup');
+  const algoHint = $('algoHint');
+  algorithmEl.onchange = function () {
+    if (this.value === 'lama') {
+      radiusGroup.style.display = 'none';
+      algoHint.textContent = 'LaMa 是 SOTA 深度学习模型，效果远超传统算法。首次运行会自动下载模型（约200MB）';
+    } else {
+      radiusGroup.style.display = 'block';
+      algoHint.textContent = '传统算法速度快，适合简单小水印区域';
+    }
+  };
+
+  // 页面加载时检查 IOPaint 是否安装
+  async function checkIopaint() {
+    const statusEl = $('iopaintStatus');
+    const msgEl = $('iopaintMsg');
+    try {
+      const res = await fetch('/api/check-iopaint', { method: 'POST' });
+      const data = await res.json();
+      statusEl.style.display = 'block';
+      if (data.installed) {
+        msgEl.style.background = '#14532d';
+        msgEl.style.color = '#4ade80';
+        msgEl.innerHTML = '✅ IOPaint 已安装 (v' + data.version + ') - LaMa 可用';
+      } else {
+        msgEl.style.background = '#78350f';
+        msgEl.style.color = '#fbbf24';
+        msgEl.innerHTML = '⚠ IOPaint 未安装，LaMa 不可用。请运行: <code style="background:#0f172a;padding:2px 6px;border-radius:3px;">pip install iopaint</code>，或使用 OpenCV 模式';
+      }
+    } catch (e) {
+      // 忽略
+    }
+  }
+  checkIopaint();
+
+  processBtn.onclick = async function () {
+    if (regions.length === 0) { toast('请先标注水印区域', 'error'); return; }
+    const fp = folderPath.value.trim();
+    // 未填文件夹路径时，仅处理上传的样图
+
+    const algo = algorithmEl.value;
+    processBtn.disabled = true;
+    progressWrap.style.display = 'block';
+    progressFill.style.width = '20%';
+
+    if (algo === 'lama') {
+      progressText.textContent = '正在运行 LaMa AI 模型（首次会下载模型，请耐心等待）...';
+    } else {
+      progressText.textContent = '正在处理...';
+    }
+    progressFill.style.width = '40%';
+
+    try {
+      const res = await fetch('/api/process-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          regions: regions,
+          folder_path: fp,
+          algorithm: algo,
+          inpaint_radius: parseInt(radius.value)
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || '处理失败');
+      }
+      const data = await res.json();
+      progressFill.style.width = '100%';
+      const dev = data.device ? ` [${data.device.toUpperCase()}]` : '';
+      progressText.textContent = `完成！成功 ${data.success}/${data.total} 张${dev}`;
+      toast(`处理完成：成功 ${data.success} 张${dev}`, 'success');
+      loadResults();
+    } catch (e) {
+      progressText.textContent = '处理失败';
+      toast('处理失败：' + e.message, 'error');
+    } finally {
+      processBtn.disabled = false;
+    }
+  };
+
+  // ---- Step 4: 结果预览 ----
+  async function loadResults() {
+    try {
+      const res = await fetch('/api/results');
+      const data = await res.json();
+      resultCard.style.display = 'block';
+      if (data.files.length === 0) {
+        resultGrid.innerHTML = '<p style="color:#64748b;font-size:13px;">暂无结果</p>';
+        return;
+      }
+      resultGrid.innerHTML = data.files.map(f => `
+        <div class="result-card">
+          <img src="/api/result-image/${encodeURIComponent(f.filename)}?t=${Date.now()}"
+               onclick="window.open(this.src)" title="点击查看大图">
+          <div class="info">
+            <span class="name" title="${f.filename}">${f.filename}</span>
+            <div class="actions">
+              <a href="/api/download/${encodeURIComponent(f.filename)}" title="下载">⬇</a>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    } catch (e) {
+      toast('加载结果失败：' + e.message, 'error');
+    }
+  }
+
+  window.loadResults = loadResults;
+
+})();
