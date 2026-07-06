@@ -13,7 +13,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 import cv2
 import numpy as np
@@ -153,6 +153,35 @@ def run_lama_batch(image_folder: Path, mask_path: Path, output_folder: Path,
         f"--output={str(output_folder)}",
     ]
 
+    # 构造子进程环境：将 HuggingFace 模型缓存与临时目录重定向到本目录，
+    # 避免系统盘（C:）空间不足导致 LaMa 模型下载失败
+    cache_dir = BASE_DIR / ".cache" / "huggingface"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir = BASE_DIR / ".tmp"
+    tmp_dir.mkdir(exist_ok=True)
+    run_env = os.environ.copy()
+    run_env["HF_HOME"] = str(cache_dir)
+    run_env["HUGGINGFACE_HUB_CACHE"] = str(cache_dir)
+    run_env["TMP"] = str(tmp_dir)
+    run_env["TEMP"] = str(tmp_dir)
+
+    # 修复 torch 元数据缺失导致 IOPaint 启动崩溃的问题：
+    # 该虚拟环境中的 torch wheel 未在 site-packages 元数据里登记版本，
+    # 于是 importlib.metadata.version("torch") 直接抛 PackageNotFoundError，
+    # huggingface_hub 与 diffusers 都会因此把 torch 版本记为 "N/A"。
+    # diffusers.utils.import_utils.is_torch_version -> packaging.version.parse("N/A")
+    # 在新版 packaging (>=22) 下会抛 InvalidVersion，导致 iopaint 进程崩溃。
+    # 这里通过在子进程 PYTHONPATH 中注入一个 sitecustomize.py，monkey-patch
+    # importlib.metadata.version，让 "torch" 查询返回 torch.__version__ 的 PEP 440 形式。
+    real_torch_version = _get_real_torch_version()
+    patch_dir = _ensure_sitecustomize_patch(real_torch_version)
+    if patch_dir:
+        existing = run_env.get("PYTHONPATH", "")
+        run_env["PYTHONPATH"] = (
+            str(patch_dir) + os.pathsep + existing if existing
+            else str(patch_dir)
+        )
+
     try:
         result = subprocess.run(
             cmd,
@@ -160,7 +189,8 @@ def run_lama_batch(image_folder: Path, mask_path: Path, output_folder: Path,
             text=True,
             timeout=3600,  # 1小时超时
             encoding='utf-8',
-            errors='replace'
+            errors='replace',
+            env=run_env,
         )
         if result.returncode != 0:
             stderr_msg = result.stderr[-500:] if result.stderr else "未知错误"
@@ -185,6 +215,81 @@ def run_lama_batch(image_folder: Path, mask_path: Path, output_folder: Path,
     except Exception as e:
         return {"success": 0, "failed": -1,
                 "message": f"运行异常: {str(e)}"}
+
+
+def _get_real_torch_version() -> str:
+    """从当前 Python 环境中读取真正的 torch 版本（PEP 440 合法字符串）。"""
+    try:
+        import torch
+        v = getattr(torch, "__version__", None)
+        if not v:
+            return ""
+        # 去掉 CUDA 后缀（+cu118 等）确保 packaging 解析通过
+        return v.split("+", 1)[0]
+    except Exception:
+        return ""
+
+
+_PATCH_DIR = BASE_DIR / ".tmp" / "iopaint_patch"
+
+
+def _sitecustomize_source(real_version: str) -> str:
+    """返回注入到子进程 sitecustomize 的 Python 源码。"""
+    return (
+        '"""Auto-generated sitecustomize by watermark_remover/app.py.\n'
+        '\n'
+        '某些 torch wheel 不写标准 PEP 440 元数据，使得 importlib.metadata.version("torch")\n'
+        '直接抛 PackageNotFoundError，进而让 huggingface_hub 和 diffusers 把 torch 版本记录为\n'
+        '"N/A"。diffusers 随后调用 packaging.version.parse("N/A") 抛 InvalidVersion 崩进程。\n'
+        '\n'
+        '本补丁在解释器启动时通过 monkey-patch 把 importlib.metadata.version 函数替换为：\n'
+        '  - 当查询 "torch" 时返回真实版本（来自 torch.__version__ 的 PEP 440 形式）\n'
+        '  - 其他包保持原行为\n'
+        '这样 huggingface_hub._package_versions 和 diffusers._torch_version 都会被正确填充。\n'
+        '"""\n'
+        'import importlib.metadata as _ilmd\n'
+        'import importlib as _il\n'
+        'import sys as _sys\n'
+        '\n'
+        f'_REAL_TORCH_VERSION = {real_version!r}\n'
+        '\n'
+        '_ORIG_VERSION = _ilmd.version\n'
+        "\n"
+        'def _patched_version(name):\n'
+        '    if name == "torch" and _REAL_TORCH_VERSION:\n'
+        '        try:\n'
+        '            return _ORIG_VERSION(name)\n'
+        '        except _ilmd.PackageNotFoundError:\n'
+        '            return _REAL_TORCH_VERSION\n'
+        '    return _ORIG_VERSION(name)\n'
+        '\n'
+        '_ilmd.version = _patched_version\n'
+        '# 兼容不同的引用方式\n'
+        '_sys.modules.setdefault("importlib.metadata", _ilmd)\n'
+        'try:\n'
+        '    import importlib_metadata as _ext_ilmd  # type: ignore\n'
+        '    _ext_ilmd.version = _patched_version\n'
+        'except Exception:\n'
+        '    pass\n'
+    )
+
+
+def _ensure_sitecustomize_patch(real_version: str) -> Optional[Path]:
+    """
+    生成一个 sitecustomize.py 文件并放入 patch 目录；返回该目录路径，
+    调用方应把它注入子进程的 PYTHONPATH，以便解释器启动时自动执行补丁。
+    """
+    if not real_version:
+        return None
+    try:
+        _PATCH_DIR.mkdir(parents=True, exist_ok=True)
+        sitecustomize = _PATCH_DIR / "sitecustomize.py"
+        content = _sitecustomize_source(real_version)
+        if not sitecustomize.exists() or sitecustomize.read_text(encoding="utf-8") != content:
+            sitecustomize.write_text(content, encoding="utf-8")
+        return _PATCH_DIR
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------

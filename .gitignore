@@ -38,6 +38,11 @@ ehthumbs.db
 desktop.ini
 .DS_Store
 
+# ===== 缓存 / 临时文件（重定向到本目录，避免 C 盘空间不足） =====
+.tmp/
+.pipcache/
+.cache/
+
 # ===== 其他 =====
 .codebuddy/
 *.log

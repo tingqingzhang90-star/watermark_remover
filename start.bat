@@ -3,6 +3,15 @@ chcp 65001 >nul
 title 水印批量去除工具 (LaMa AI)
 cd /d "%~dp0"
 
+REM 将临时目录、pip 缓存、HuggingFace 模型缓存重定向到本目录（避免系统盘 C: 空间不足）
+if not exist ".tmp" mkdir ".tmp"
+if not exist ".cache\huggingface" mkdir ".cache\huggingface"
+set "TEMP=%~dp0.tmp"
+set "TMP=%~dp0.tmp"
+set "PIP_CACHE_DIR=%~dp0.pipcache"
+set "HF_HOME=%~dp0.cache\huggingface"
+set "HUGGINGFACE_HUB_CACHE=%~dp0.cache\huggingface"
+
 echo ========================================
 echo   水印批量去除工具 v2.0 - LaMa AI
 echo ========================================
@@ -21,6 +30,7 @@ if not exist ".venv\Scripts\python.exe" (
     .venv\Scripts\python -m pip install -r requirements.txt
     .venv\Scripts\python -m pip install torch==2.1.2 torchvision==0.16.2 --index-url https://download.pytorch.org/whl/cu118
     .venv\Scripts\python -m pip install iopaint
+    .venv\Scripts\python -m pip install "numpy==1.26.4" --no-deps
     echo.
     echo [3/3] 启动服务...
 ) else (
@@ -30,6 +40,7 @@ if not exist ".venv\Scripts\python.exe" (
         .venv\Scripts\python -m pip install -r requirements.txt
         .venv\Scripts\python -m pip install torch==2.1.2 torchvision==0.16.2 --index-url https://download.pytorch.org/whl/cu118
         .venv\Scripts\python -m pip install iopaint
+        .venv\Scripts\python -m pip install "numpy==1.26.4" --no-deps
         echo.
         echo [3/3] 启动服务...
     ) else (
