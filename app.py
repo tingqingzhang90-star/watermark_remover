@@ -182,6 +182,15 @@ def run_lama_batch(image_folder: Path, mask_path: Path, output_folder: Path,
             else str(patch_dir)
         )
 
+    # 诊断日志：记录子进程内 torch/CUDA 状态，便于排查 GPU 没生效的问题。
+    diag_log = BASE_DIR / ".tmp" / "iopaint_runtime.log"
+    run_env["WMR_DIAG_LOG"] = str(diag_log)
+    try:
+        diag_log.parent.mkdir(parents=True, exist_ok=True)
+        diag_log.write_text("", encoding="utf-8")  # 每次运行清空
+    except Exception:
+        pass
+
     try:
         result = subprocess.run(
             cmd,
@@ -271,6 +280,24 @@ def _sitecustomize_source(real_version: str) -> str:
         '    _ext_ilmd.version = _patched_version\n'
         'except Exception:\n'
         '    pass\n'
+        '\n'
+        '# 输出子进程内的 torch / CUDA 状态，方便排查 GPU 是否真的被用到\n'
+        'import os as _os\n'
+        '_DIAG = _os.environ.get("WMR_DIAG_LOG", "")\n'
+        'if _DIAG:\n'
+        '    try:\n'
+        '        import torch as _t\n'
+        '        with open(_DIAG, "a", encoding="utf-8") as _f:\n'
+        '            _f.write("[wmr-patch] torch.__version__=%s\\n" % _t.__version__)\n'
+        '            _f.write("[wmr-patch] cuda built=%s, available=%s, device_count=%s\\n" % (\n'
+        '                _t.version.cuda, _t.cuda.is_available(),\n'
+        '                _t.cuda.device_count() if _t.cuda.is_available() else 0\n'
+        '            ))\n'
+        '            if _t.cuda.is_available():\n'
+        '                _f.write("[wmr-patch] device_name=%s\\n" % _t.cuda.get_device_name(0))\n'
+        '    except Exception as _e:\n'
+        '        with open(_DIAG, "a", encoding="utf-8") as _f:\n'
+        '            _f.write("[wmr-patch] torch diag failed: %r\\n" % _e)\n'
     )
 
 
