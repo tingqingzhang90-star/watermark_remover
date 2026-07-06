@@ -339,4 +339,125 @@
 
   window.loadResults = loadResults;
 
+  // ==========================================================================
+  // ⑤ 去除背景（独立功能，与去水印互不影响）
+  // ==========================================================================
+  const bgAlgorithm = $('bgAlgorithm');
+  const bgAlgoHint = $('bgAlgoHint');
+  const bgTol = $('bgTol');
+  const bgTolVal = $('bgTolVal');
+  const bgTolHint = $('bgTolHint');
+  const bgProcessBtn = $('bgProcessBtn');
+  const bgProgressWrap = $('bgProgressWrap');
+  const bgProgressFill = $('bgProgressFill');
+  const bgProgressText = $('bgProgressText');
+  const bgResultCard = $('bgResultCard');
+  const bgResultGrid = $('bgResultGrid');
+
+  bgTol.oninput = () => { bgTolVal.textContent = bgTol.value; };
+
+  function updateBgAlgoUI() {
+    const algo = bgAlgorithm.value;
+    if (algo === 'threshold') {
+      bgTolHint.textContent = '纯色背景容差 (0-255)。值越大保留的边缘像素越多。';
+      bgTol.max = 120;
+    } else if (algo === 'grabcut') {
+      bgTolHint.textContent = 'GrabCut 取边缘背景种子时的内缩像素数（用于去掉主体边界的颜色泄漏）。';
+      bgTol.max = 30;
+    } else {
+      bgTolHint.textContent = 'rembg 使用内置 alpha 模型，无可调参数。';
+      bgTol.max = 120;
+    }
+    bgTolVal.textContent = bgTol.value;
+  }
+  bgAlgorithm.onchange = updateBgAlgoUI;
+  updateBgAlgoUI();
+
+  // 检查 rembg 是否安装
+  async function checkRembg() {
+    const statusEl = $('bgIopaintStatus');
+    const msgEl = $('bgIopaintMsg');
+    try {
+      const res = await fetch('/api/check-rembg');
+      const data = await res.json();
+      statusEl.style.display = 'block';
+      if (data.installed) {
+        msgEl.style.background = '#14532d';
+        msgEl.style.color = '#4ade80';
+        msgEl.innerHTML = '✅ rembg 已安装 - AI 去背景可用';
+      } else {
+        msgEl.style.background = '#78350f';
+        msgEl.style.color = '#fbbf24';
+        msgEl.innerHTML = '⚠ rembg 未安装，AI 去背景不可用。请运行: <code style="background:#0f172a;padding:2px 6px;border-radius:3px;">pip install rembg</code>，或使用 GrabCut / 纯色阈值模式';
+      }
+    } catch (e) { /* ignore */ }
+  }
+  checkRembg();
+
+  bgProcessBtn.onclick = async function () {
+    const fp = folderPath.value.trim();
+    const algo = bgAlgorithm.value;
+
+    bgProcessBtn.disabled = true;
+    bgProgressWrap.style.display = 'block';
+    bgProgressFill.style.width = '20%';
+    bgProgressText.textContent = '正在去除背景...';
+    bgProgressFill.style.width = '40%';
+
+    try {
+      const res = await fetch('/api/remove-background', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          algorithm: algo,
+          folder_path: fp,
+          threshold_tol: parseInt(bgTol.value),
+          corner_inset: parseInt(bgTol.value)
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || '去除背景失败');
+      }
+      const data = await res.json();
+      bgProgressFill.style.width = '100%';
+      bgProgressText.textContent = `完成！成功 ${data.success}/${data.total} 张`;
+      toast(`背景去除完成：成功 ${data.success} 张`, 'success');
+      loadBgResults();
+    } catch (e) {
+      bgProgressText.textContent = '去除背景失败';
+      toast('去除背景失败：' + e.message, 'error');
+    } finally {
+      bgProcessBtn.disabled = false;
+    }
+  };
+
+  async function loadBgResults() {
+    try {
+      const res = await fetch('/api/bg-results');
+      const data = await res.json();
+      bgResultCard.style.display = 'block';
+      if (data.files.length === 0) {
+        bgResultGrid.innerHTML = '<p style="color:#64748b;font-size:13px;">暂无结果</p>';
+        return;
+      }
+      bgResultGrid.innerHTML = data.files.map(f => `
+        <div class="result-card" style="background:repeating-conic-gradient(#475569 0 25%, #334155 0 50%) 50% / 14px 14px;">
+          <img src="/api/bg-image/${encodeURIComponent(f.filename)}?t=${Date.now()}"
+               onclick="window.open(this.src)" title="点击查看大图">
+          <div class="info">
+            <span class="name" title="${f.filename}">${f.filename}</span>
+            <div class="actions">
+              <a href="/api/bg-download/${encodeURIComponent(f.filename)}" title="下载">⬇</a>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    } catch (e) {
+      toast('加载结果失败：' + e.message, 'error');
+    }
+  }
+
+  window.loadBgResults = loadBgResults;
+
 })();

@@ -56,6 +56,53 @@
       <div class="result-grid" id="resultGrid"></div>
     </div>
 
+    <!-- Step 5: 去除背景 -->
+    <div class="card">
+      <h2>⑤ 去除背景</h2>
+      <p class="hint">对样图或指定文件夹中的图片去除背景，输出为带透明 alpha 通道的 PNG。可与去水印配合使用。</p>
+
+      <div class="form-group">
+        <label>去背景算法</label>
+        <select id="bgAlgorithm">
+          <option value="rembg">rembg（深度学习 u2net，效果最好）</option>
+          <option value="grabcut">OpenCV GrabCut（纯 CPU，无需 AI 依赖）</option>
+          <option value="threshold">纯色背景阈值（最快，仅适合纯色背景）</option>
+        </select>
+        <p class="hint" id="bgAlgoHint">rembg 是基于深度学习的抠图模型，能处理复杂背景；首次运行会下载模型。</p>
+      </div>
+
+      <div class="form-group" id="bgTolGroup">
+        <label>背景容差 / 边缘内缩</label>
+        <div class="range-row">
+          <input type="range" id="bgTol" min="0" max="120" value="25">
+          <span class="range-val" id="bgTolVal">25</span>
+        </div>
+        <p class="hint" id="bgTolHint">值越大保留的边缘像素越多（仅纯色背景阈值时使用）。</p>
+      </div>
+
+      <div class="form-group" id="bgIopaintStatus" style="display:none;">
+        <div id="bgIopaintMsg" style="padding:8px 12px;border-radius:6px;font-size:13px;"></div>
+      </div>
+
+      <button class="btn btn-primary" id="bgProcessBtn">
+        🪄 开始去除背景
+      </button>
+
+      <div class="progress-wrap" id="bgProgressWrap" style="display:none;">
+        <div class="progress-bar"><div class="progress-fill" id="bgProgressFill"></div></div>
+        <p class="progress-text" id="bgProgressText">准备中...</p>
+      </div>
+
+      <div class="card" id="bgResultCard" style="display:none;margin-top:14px;background:#1e293b;">
+        <h2 style="font-size:15px;">背景去除结果</h2>
+        <div style="display:flex;gap:10px;margin-bottom:14px;">
+          <button class="btn btn-secondary" onclick="loadBgResults()">🔄 刷新</button>
+          <a class="btn btn-secondary" href="/api/bg-download-all" style="text-decoration:none;">📦 打包下载全部</a>
+        </div>
+        <div class="result-grid" id="bgResultGrid"></div>
+      </div>
+    </div>
+
   </div>
 
   <!-- ============ 右侧：控制面板 ============ -->

@@ -12,6 +12,7 @@ import io
 import json
 import shutil
 import subprocess
+import importlib.util
 from pathlib import Path
 from typing import List, Optional
 
@@ -28,11 +29,13 @@ from pydantic import BaseModel
 BASE_DIR = Path(__file__).parent.resolve()
 UPLOAD_DIR = BASE_DIR / "uploads"
 OUTPUT_DIR = BASE_DIR / "output"
+BG_OUTPUT_DIR = BASE_DIR / "output_bg"     # 去除背景任务的输出目录（PNG 透明）
 MASK_DIR = UPLOAD_DIR / "masks"
 STATIC_DIR = BASE_DIR / "static"
 
 UPLOAD_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
+BG_OUTPUT_DIR.mkdir(exist_ok=True)
 MASK_DIR.mkdir(exist_ok=True)
 
 SAMPLE_IMAGE_PATH = UPLOAD_DIR / "sample.png"
@@ -69,6 +72,20 @@ class ProcessRequest(BaseModel):
     folder_path: str = ""        # 为空则仅处理上传的样图
     algorithm: str = "lama"      # lama | telea | ns
     inpaint_radius: int = 5
+
+
+class BackgroundRequest(BaseModel):
+    """
+    去除背景请求。
+      - algorithm: rembg | grabcut | threshold
+      - folder_path: 留空时仅处理上传的样图
+      - threshold_tol: 纯色背景容差（0-255），仅 threshold 算法使用
+      - corner_inset: GrabCut 取角落种子像素时从边缘内缩的像素数，仅 grabcut 使用
+    """
+    algorithm: str = "rembg"
+    folder_path: str = ""
+    threshold_tol: int = 25
+    corner_inset: int = 2
 
 
 # ---------------------------------------------------------------------------
@@ -372,6 +389,131 @@ def run_opencv_batch(image_folder: Path, mask: np.ndarray,
 
 
 # ---------------------------------------------------------------------------
+# 背景去除算法
+# ---------------------------------------------------------------------------
+def _ensure_alpha4(bgr: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+    """合成 BGRA：alpha 0-255 单通道 + BGR 三通道 -> BGRA"""
+    if alpha.dtype != np.uint8:
+        alpha = alpha.astype(np.uint8)
+    return cv2.merge([bgr, alpha])
+
+
+def _rembg_available() -> bool:
+    try:
+        importlib.util.find_spec("rembg")
+        return True
+    except Exception:
+        return False
+
+
+def remove_bg_rembg(bgr: np.ndarray) -> np.ndarray:
+    """rembg (u2net) 深度学习抠图，返回 BGRA 图像"""
+    from rembg import remove as rembg_remove
+    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    out_rgba = rembg_remove(rgb)        # RGBA uint8
+    rgba = np.array(out_rgba, dtype=np.uint8)
+    if rgba.shape[2] == 4:
+        bgra = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
+    else:
+        # 没有 alpha 通道时按全不透明处理
+        bgra = _ensure_alpha4(bgr, np.full(bgr.shape[:2], 255, np.uint8))
+    return bgra
+
+
+def remove_bg_grabcut(bgr: np.ndarray, corner_inset: int = 2) -> np.ndarray:
+    """
+    OpenCV GrabCut 抠图（CPU，传统算法，无需 AI 依赖）。
+    策略：把图像四条边各 inset 像素作为「肯定是背景」的种子，
+    中心区域作为「可能是前景」做 GrabCut 迭代。
+    """
+    h, w = bgr.shape[:2]
+    inset = max(1, int(corner_inset))
+    mask = np.full((h, w), cv2.GC_PR_BGD, dtype=np.uint8)   # 可能背景
+    mask[inset:h - inset, inset:w - inset] = cv2.GC_PR_FGD  # 中间为可能前景
+
+    bgd_model = np.zeros((1, 65), np.float64)
+    fgd_model = np.zeros((1, 65), np.float64)
+    rect = (inset, inset, max(1, w - 2 * inset), max(1, h - 2 * inset))
+    try:
+        cv2.grabCut(bgr, mask, rect, bgd_model, fgd_model,
+                    3, cv2.GC_INIT_WITH_MASK)
+    except cv2.error:
+        # 极端小图 fallback：使用 rect 模式
+        mask[:] = cv2.GC_PR_BGD
+        cv2.grabCut(bgr, mask, rect, bgd_model, fgd_model,
+                    3, cv2.GC_INIT_WITH_RECT)
+
+    alpha = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD),
+                     255, 0).astype(np.uint8)
+    return _ensure_alpha4(bgr, alpha)
+
+
+def remove_bg_threshold(bgr: np.ndarray, tol: int = 25) -> np.ndarray:
+    """
+    纯色背景抠图（不依赖 AI，速度最快）：
+    以图像四个角的像素均值作为「背景色」，对每个像素算与背景色的最大通道差，
+    差值 <= tol 视为背景，alpha=0；否则 alpha=255。
+    """
+    h, w = bgr.shape[:2]
+    inset = max(1, min(h, w) // 50)   # 取角落区域小方块的均值，避免单像素噪声
+    patches = [
+        bgr[0:inset, 0:inset],
+        bgr[0:inset, w - inset:w],
+        bgr[h - inset:h, 0:inset],
+        bgr[h - inset:h, w - inset:w],
+    ]
+    bg = np.median(np.concatenate([p.reshape(-1, 3) for p in patches]), axis=0)
+
+    diff = np.abs(bgr.astype(np.int16) - bg.astype(np.int16)).max(axis=2)
+    alpha = np.where(diff <= max(1, int(tol)), 0, 255).astype(np.uint8)
+    return _ensure_alpha4(bgr, alpha)
+
+
+_REMOVE_BG_FUNCS = {
+    "rembg": remove_bg_rembg,
+    "grabcut": remove_bg_grabcut,
+    "threshold": remove_bg_threshold,
+}
+
+
+def run_remove_background_batch(image_folder: Path, output_folder: Path,
+                                algorithm: str, tol: int,
+                                corner_inset: int) -> list:
+    """批量去除背景：输出统一为带 alpha 通道的 PNG"""
+    output_folder.mkdir(exist_ok=True)
+    for old in output_folder.iterdir():
+        if old.is_file():
+            old.unlink()
+
+    func = _REMOVE_BG_FUNCS.get(algorithm)
+    if func is None:
+        return [{"filename": "-", "status": "error",
+                 "message": f"未知算法: {algorithm}"}]
+
+    results = []
+    images = [f for f in image_folder.iterdir()
+              if f.is_file() and is_image(f.name)]
+    for img_path in images:
+        try:
+            bgr = read_image_unicode(img_path)
+            if algorithm == "rembg":
+                bgra = func(bgr)
+            elif algorithm == "grabcut":
+                bgra = func(bgr, corner_inset=corner_inset)
+            else:   # threshold
+                bgra = func(bgr, tol=tol)
+            out_path = output_folder / (Path(img_path.name).stem + ".png")
+            write_image_unicode(out_path, bgra)
+            results.append({"filename": out_path.name, "status": "ok",
+                            "message": f"{bgra.shape[1]}x{bgra.shape[0]}",
+                            "src": img_path.name})
+        except Exception as e:
+            results.append({"filename": img_path.name, "status": "error",
+                            "message": str(e)})
+    return results
+
+
+# ---------------------------------------------------------------------------
 # API 路由
 # ---------------------------------------------------------------------------
 @app.get("/")
@@ -542,9 +684,113 @@ async def download_all():
                                       "attachment; filename=results.zip"})
 
 
+@app.get("/api/check-rembg")
+async def check_rembg():
+    """检查 rembg (深度学习抠图) 是否已安装"""
+    if _rembg_available():
+        return {"installed": True}
+    return {"installed": False}
+
+
+@app.post("/api/remove-background")
+async def remove_background(req: BackgroundRequest):
+    """
+    去除背景：输出 PNG（带 alpha 通道）。
+      - 算法: rembg / grabcut / threshold
+      - threshold 算法：纯色背景抠图，配合 threshold_tol (0-255) 调节容差
+      - grabcut 算法：CPU 即可，结果质量一般但无需 AI 依赖
+      - rembg 算法：AI 模型，效果最好但需要安装 rembg (pip install rembg)
+    """
+    if req.algorithm not in _REMOVE_BG_FUNCS:
+        raise HTTPException(400, f"不支持的算法: {req.algorithm}")
+
+    # rembg 未安装时给出友好提示
+    if req.algorithm == "rembg" and not _rembg_available():
+        raise HTTPException(
+            500, "rembg 未安装，请先运行: .venv\\Scripts\\pip install rembg"
+        )
+
+    # 选择输入文件夹（与去水印相同的逻辑）
+    if req.folder_path.strip():
+        folder = Path(req.folder_path.strip())
+        if not folder.exists() or not folder.is_dir():
+            raise HTTPException(400, f"文件夹不存在: {req.folder_path}")
+    else:
+        if not SAMPLE_IMAGE_PATH.exists():
+            raise HTTPException(400, "请先上传样图")
+        folder = ensure_single_input_folder()
+
+    images = [f for f in folder.iterdir() if f.is_file() and is_image(f.name)]
+    if not images:
+        raise HTTPException(400, "未找到支持的图片文件")
+
+    results = run_remove_background_batch(
+        folder, BG_OUTPUT_DIR,
+        algorithm=req.algorithm,
+        tol=req.threshold_tol,
+        corner_inset=req.corner_inset,
+    )
+    ok = sum(1 for r in results if r["status"] == "ok")
+    return {
+        "total": len(results),
+        "success": ok,
+        "failed": len(results) - ok,
+        "results": results,
+        "algorithm": req.algorithm,
+        "message": "ok"
+    }
+
+
+@app.get("/api/bg-results")
+async def list_bg_results():
+    files = []
+    for f in BG_OUTPUT_DIR.iterdir():
+        if f.is_file() and f.suffix.lower() == ".png":
+            files.append({"filename": f.name})
+    files.sort(key=lambda x: x["filename"])
+    return {"files": files}
+
+
+@app.get("/api/bg-image/{filename}")
+async def get_bg_image(filename: str):
+    path = BG_OUTPUT_DIR / filename
+    if not path.exists():
+        raise HTTPException(404, "结果不存在")
+    return FileResponse(str(path))
+
+
+@app.get("/api/bg-download/{filename}")
+async def download_bg(filename: str):
+    path = BG_OUTPUT_DIR / filename
+    if not path.exists():
+        raise HTTPException(404, "结果不存在")
+    return FileResponse(str(path), filename=filename,
+                        media_type="application/octet-stream")
+
+
+@app.get("/api/bg-download-all")
+async def download_bg_all():
+    import zipfile
+    if not any(BG_OUTPUT_DIR.iterdir()):
+        raise HTTPException(404, "没有可下载的结果")
+    mem = io.BytesIO()
+    with zipfile.ZipFile(mem, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in BG_OUTPUT_DIR.iterdir():
+            if f.is_file() and f.suffix.lower() == ".png":
+                zf.write(f, f.name)
+    mem.seek(0)
+    return StreamingResponse(mem, media_type="application/zip",
+                             headers={"Content-Disposition":
+                                      "attachment; filename=bg_results.zip"})
+
+
 @app.delete("/api/clear")
 async def clear_results():
+    """清空所有结果（去水印 + 去背景）"""
     for f in OUTPUT_DIR.iterdir():
+        if f.is_file():
+            f.unlink()
+    for f in BG_OUTPUT_DIR.iterdir():
         if f.is_file():
             f.unlink()
     return {"message": "已清空"}
