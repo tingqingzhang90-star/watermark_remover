@@ -35,6 +35,7 @@
   let scale = 1;            // Canvas 显示缩放比例
   let isDrawing = false;
   let startX = 0, startY = 0;
+  let workMode = 'watermark';  // 当前工作模式: watermark | background | both
 
   // ---- Toast ----
   function toast(msg, type) {
@@ -340,6 +341,58 @@
   window.loadResults = loadResults;
 
   // ==========================================================================
+  // 顶部「工作模式」切换
+  // ==========================================================================
+  const modeSwitch = $('modeSwitch');
+  const modeHint = $('modeHint');
+  const bothActions = $('bothActions');
+  const bothProcessBtn = $('bothProcessBtn');
+  const bothProgressWrap = $('bothProgressWrap');
+  const bothProgressFill = $('bothProgressFill');
+  const bothProgressText = $('bothProgressText');
+
+  const MODE_LABEL = {
+    watermark: '仅去水印',
+    background: '仅去背景',
+    both: '同时去水印+去背景',
+  };
+
+  function applyWorkMode() {
+    // 显示/隐藏三个按钮：根据模式决定哪个是「主操作按钮」
+    // - watermark: 显示 processBtn（去水印），隐藏 bgProcessBtn
+    // - background: 隐藏 processBtn，显示 bgProcessBtn
+    // - both: 隐藏两者，显示 bothActions 一键按钮
+    if (workMode === 'watermark') {
+      processBtn.style.display = '';
+      $('bgProcessBtn').style.display = 'none';
+      bothActions.style.display = 'none';
+    } else if (workMode === 'background') {
+      processBtn.style.display = 'none';
+      $('bgProcessBtn').style.display = '';
+      bothActions.style.display = 'none';
+    } else {
+      processBtn.style.display = 'none';
+      $('bgProcessBtn').style.display = 'none';
+      bothActions.style.display = 'block';
+    }
+    modeHint.innerHTML = '当前模式：<strong>' + MODE_LABEL[workMode] + '</strong>。' +
+      (workMode === 'both'
+        ? '点击下方按钮即可同时执行两个任务。'
+        : (workMode === 'background'
+            ? '请在下方「去除背景」卡片中设置参数后点击对应按钮。'
+            : '所有图片仅执行去水印。'));
+  }
+
+  if (modeSwitch) {
+    modeSwitch.addEventListener('change', e => {
+      if (e.target && e.target.name === 'workMode') {
+        workMode = e.target.value;
+        applyWorkMode();
+      }
+    });
+  }
+
+  // ==========================================================================
   // ⑤ 去除背景（独立功能，与去水印互不影响）
   // ==========================================================================
   const bgAlgorithm = $('bgAlgorithm');
@@ -353,6 +406,7 @@
   const bgProgressText = $('bgProgressText');
   const bgResultCard = $('bgResultCard');
   const bgResultGrid = $('bgResultGrid');
+  const bgFolderPath = $('bgFolderPath');
 
   bgTol.oninput = () => { bgTolVal.textContent = bgTol.value; };
 
@@ -395,7 +449,7 @@
   checkRembg();
 
   bgProcessBtn.onclick = async function () {
-    const fp = folderPath.value.trim();
+    const fp = bgFolderPath.value.trim();   // 使用去背景独立的文件夹路径
     const algo = bgAlgorithm.value;
 
     bgProcessBtn.disabled = true;
@@ -459,5 +513,81 @@
   }
 
   window.loadBgResults = loadBgResults;
+
+  // ==========================================================================
+  // 「同时去水印+去背景」一键执行（串行调用两个 API）
+  // ==========================================================================
+  async function callApi(path, body) {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      let detail = '请求失败';
+      try { detail = (await res.json()).detail || detail; } catch (e) {}
+      throw new Error(detail);
+    }
+    return res.json();
+  }
+
+  if (bothProcessBtn) {
+    bothProcessBtn.onclick = async function () {
+      if (regions.length === 0) {
+        toast('请先标注水印区域', 'error');
+        return;
+      }
+      const fpWm = folderPath.value.trim();
+      const fpBg = bgFolderPath.value.trim();
+
+      bothProcessBtn.disabled = true;
+      bothProgressWrap.style.display = 'block';
+      bothProgressFill.style.width = '5%';
+      bothProgressText.textContent = '▶ 第 1/2 步：去水印...';
+      bothProgressFill.style.width = '15%';
+
+      let wmResult = null;
+      let bgResult = null;
+      try {
+        wmResult = await callApi('/api/process-folder', {
+          regions: regions,
+          folder_path: fpWm,
+          algorithm: algorithmEl.value,
+          inpaint_radius: parseInt(radius.value),
+        });
+        bothProgressFill.style.width = '55%';
+        bothProgressText.textContent =
+          `✔ 第 1 步完成（${wmResult.success}/${wmResult.total}）。▶ 第 2/2 步：去背景...`;
+
+        bgResult = await callApi('/api/remove-background', {
+          algorithm: bgAlgorithm.value,
+          folder_path: fpBg,
+          threshold_tol: parseInt(bgTol.value),
+          corner_inset: parseInt(bgTol.value),
+        });
+        bothProgressFill.style.width = '100%';
+        bothProgressText.textContent =
+          `✔ 全部完成！去水印 ${wmResult.success}/${wmResult.total} 张 + 去背景 ${bgResult.success}/${bgResult.total} 张`;
+        toast(
+          `同时执行完成：去水印 ${wmResult.success} 张，去背景 ${bgResult.success} 张`,
+          'success'
+        );
+        // 刷新两边的结果预览
+        loadResults();
+        loadBgResults();
+      } catch (e) {
+        bothProgressText.textContent = '执行失败：' + e.message;
+        toast('同时执行失败：' + e.message, 'error');
+        // 部分完成时也刷新一下
+        if (wmResult) loadResults();
+        if (bgResult) loadBgResults();
+      } finally {
+        bothProcessBtn.disabled = false;
+      }
+    };
+  }
+
+  // 初始化工作模式 UI
+  applyWorkMode();
 
 })();

@@ -170,3 +170,26 @@ header .sub { font-size: 13px; color: #94a3b8; margin-left: auto; }
 ::-webkit-scrollbar-track { background: #1e293b; }
 ::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+
+/* ===== 工作模式选择器 ===== */
+.mode-switch {
+  display: flex; gap: 8px; margin-top: 6px;
+  flex-wrap: wrap;
+}
+.mode-opt {
+  flex: 1; min-width: 140px;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 12px 14px;
+  background: #0f172a; border: 1px solid #475569; border-radius: 8px;
+  cursor: pointer; font-size: 13px; color: #cbd5e1;
+  transition: all .2s;
+  user-select: none;
+}
+.mode-opt:hover { border-color: #3b82f6; color: #e2e8f0; }
+.mode-opt input[type="radio"] {
+  accent-color: #3b82f6; cursor: pointer; margin: 0;
+}
+.mode-opt:has(input:checked) {
+  background: #1e3a5f; border-color: #3b82f6; color: #fff;
+  box-shadow: 0 0 0 1px #3b82f6 inset;
+}

@@ -19,6 +19,27 @@
   <!-- ============ 左侧：样图标注 ============ -->
   <div class="panel-left">
 
+    <!-- Step 0: 工作模式 -->
+    <div class="card">
+      <h2>⚙ 工作模式</h2>
+      <p class="hint">选择本次要执行的任务类型。选中「同时执行」时，会按顺序对每张图片先去水印、再去背景。</p>
+      <div class="mode-switch" id="modeSwitch">
+        <label class="mode-opt">
+          <input type="radio" name="workMode" value="watermark" checked>
+          <span>🧽 仅去水印</span>
+        </label>
+        <label class="mode-opt">
+          <input type="radio" name="workMode" value="background">
+          <span>🪄 仅去背景</span>
+        </label>
+        <label class="mode-opt">
+          <input type="radio" name="workMode" value="both">
+          <span>🚀 同时去水印+去背景</span>
+        </label>
+      </div>
+      <p class="hint" id="modeHint" style="margin-top:10px;">当前模式：<strong>仅去水印</strong>。所有图片先去水印再输出。</p>
+    </div>
+
     <!-- Step 1: 上传样图 -->
     <div class="card">
       <h2>① 上传样图</h2>
@@ -60,6 +81,12 @@
     <div class="card">
       <h2>⑤ 去除背景</h2>
       <p class="hint">对样图或指定文件夹中的图片去除背景，输出为带透明 alpha 通道的 PNG。可与去水印配合使用。</p>
+
+      <div class="form-group">
+        <label>图片文件夹路径（可选，独立于去水印）</label>
+        <input type="text" id="bgFolderPath" placeholder="留空则仅处理上传的样图">
+        <p class="hint">留空：仅处理上方上传的样图；填入路径：批量处理其中所有图片。</p>
+      </div>
 
       <div class="form-group">
         <label>去背景算法</label>
@@ -153,12 +180,25 @@
       <div style="margin-top:16px;padding:12px;background:#0f172a;border-radius:8px;border-left:3px solid #3b82f6;">
         <p style="font-size:12px;color:#94a3b8;line-height:1.6;">
           <strong style="color:#60a5fa;">使用流程：</strong><br>
-          1. 上传一张含水印的样图<br>
-          2. 在样图上框选水印区域（可多个）<br>
-          3. 填入需批量处理的图片文件夹路径（可选，留空则仅处理该样图）<br>
-          4. 点击"开始去水印"<br>
+          1. 在顶部「⚙ 工作模式」中选择任务类型（去水印 / 去背景 / 同时执行）<br>
+          2. 上传一张含水印的样图（如需去水印）<br>
+          3. 在样图上框选水印区域（可多个）<br>
+          4. 在对应卡片里填入需批量处理的图片文件夹路径（可选，留空则仅处理该样图）<br>
+          5. 点击对应按钮开始处理；「同时执行」模式会串行调用两个任务<br>
           <span style="color:#fbbf24;">⚠ 批量处理时水印位置应与样图基本一致；坐标以图片右下角为原点，x/y 用绝对像素值（x 向左、y 向上为正）</span>
         </p>
+      </div>
+
+      <!-- 一键执行：仅在「同时去水印+去背景」模式可见 -->
+      <div id="bothActions" style="display:none;margin-top:14px;padding:14px;background:#082f49;border-radius:8px;border:1px dashed #38bdf8;">
+        <p style="font-size:13px;color:#7dd3fc;margin-bottom:10px;">⚡ 同时执行模式：将依次对每张图片执行「去水印 → 去背景」。</p>
+        <button class="btn btn-primary" id="bothProcessBtn" style="width:100%;font-size:15px;">
+          🚀 一键去水印 + 去背景
+        </button>
+        <div class="progress-wrap" id="bothProgressWrap" style="display:none;">
+          <div class="progress-bar"><div class="progress-fill" id="bothProgressFill"></div></div>
+          <p class="progress-text" id="bothProgressText">准备中...</p>
+        </div>
       </div>
     </div>
 
