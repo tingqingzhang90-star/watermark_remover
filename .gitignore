@@ -25,6 +25,7 @@ portable_build/
 # ===== 运行时用户数据 =====
 uploads/
 output/
+output_bg/
 
 # ===== IDE / 编辑器 =====
 .vscode/
