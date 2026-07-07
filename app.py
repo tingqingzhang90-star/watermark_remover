@@ -88,6 +88,16 @@ class BackgroundRequest(BaseModel):
     corner_inset: int = 2
 
 
+class BatchDownloadRequest(BaseModel):
+    """
+    批量下载请求。
+      - target_folder: 目标保存目录（可以是相对路径或绝对路径）
+      - source: 下载来源，"watermark" | "background" | "both"
+    """
+    target_folder: str
+    source: str = "both"   # watermark | background | both
+
+
 # ---------------------------------------------------------------------------
 # 工具函数
 # ---------------------------------------------------------------------------
@@ -794,3 +804,52 @@ async def clear_results():
         if f.is_file():
             f.unlink()
     return {"message": "已清空"}
+
+
+@app.post("/api/batch-download")
+async def batch_download(req: BatchDownloadRequest):
+    """
+    批量下载处理结果图片到指定目录。
+      - source="watermark": 仅从 output/ 下载
+      - source="background": 仅从 output_bg/ 下载
+      - source="both": 两者都下载（分别放到 target/水印/ 和 target/背景/ 子目录）
+    返回下载成功数量和目标路径列表。
+    """
+    import os
+
+    target = Path(req.target_folder).resolve()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        raise HTTPException(400, f"无法创建目标目录：{e}")
+    target.mkdir(parents=True, exist_ok=True)
+
+    sources = []
+    if req.source in ("watermark", "both"):
+        sources.append((OUTPUT_DIR, "水印"))
+    if req.source in ("background", "both"):
+        sources.append((BG_OUTPUT_DIR, "背景"))
+
+    if not sources:
+        raise HTTPException(400, f"无效的 source: {req.source}，有效值为 watermark | background | both")
+
+    results = []
+    for src_dir, label in sources:
+        sub = target / label
+        sub.mkdir(parents=True, exist_ok=True)
+        count = 0
+        for f in src_dir.iterdir():
+            if f.is_file() and is_image(f.name):
+                dst = sub / f.name
+                shutil.copyfile(str(f), str(dst))
+                results.append({"src": str(f), "dst": str(dst), "label": label})
+                count += 1
+        if count == 0:
+            results.append({"src": str(src_dir), "dst": str(sub), "label": label, "skipped": True})
+
+    return {
+        "message": "ok",
+        "target": str(target),
+        "total_files": len([r for r in results if not r.get("skipped")]),
+        "results": results,
+    }

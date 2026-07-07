@@ -587,7 +587,55 @@
     };
   }
 
-  // 初始化工作模式 UI
+  // 页面加载时初始化模式 UI（防御性：即使 DOMContentLoaded 已过也手动调一次）
+  document.addEventListener('DOMContentLoaded', applyWorkMode);
   applyWorkMode();
+
+  // ==========================================================================
+  // 批量下载：处理结果图片到指定目录
+  // ==========================================================================
+  const batchDownloadFolder = $('batchDownloadFolder');
+  const batchDownloadText = $('batchDownloadText');
+  const batchDownloadWm = $('batchDownloadWm');
+  const batchDownloadBg = $('batchDownloadBg');
+  const batchDownloadBoth = $('batchDownloadBoth');
+
+  function doBatchDownload(source, btnEl) {
+    const folder = batchDownloadFolder.value.trim();
+    if (!folder) {
+      toast('请先输入目标保存目录', 'error');
+      return;
+    }
+    const origText = btnEl.textContent;
+    btnEl.disabled = true;
+    batchDownloadText.style.display = 'block';
+    batchDownloadText.textContent = '正在下载...';
+
+    fetch('/api/batch-download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_folder: folder, source: source }),
+    })
+      .then(r => r.json())
+      .then(data => {
+        if (data.message !== 'ok') {
+          throw new Error(data.detail || data.message);
+        }
+        batchDownloadText.textContent =
+          `✅ 已下载 ${data.total_files} 个文件到：${data.target}`;
+        toast(`批量下载完成：${data.total_files} 个文件 → ${data.target}`, 'success');
+      })
+      .catch(e => {
+        batchDownloadText.textContent = '下载失败：' + e.message;
+        toast('批量下载失败：' + e.message, 'error');
+      })
+      .finally(() => { btnEl.disabled = false; });
+  }
+
+  if (batchDownloadWm) {
+    batchDownloadWm.onclick = () => doBatchDownload('watermark', batchDownloadWm);
+    batchDownloadBg.onclick = () => doBatchDownload('background', batchDownloadBg);
+    batchDownloadBoth.onclick = () => doBatchDownload('both', batchDownloadBoth);
+  }
 
 })();

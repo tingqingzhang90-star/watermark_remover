@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>水印批量去除工具</title>
-  <link rel="stylesheet" href="/static/style.css?v=2">
+  <link rel="stylesheet" href="/static/style.css?v=3">
 </head>
 <body>
 
@@ -200,6 +200,21 @@
           <p class="progress-text" id="bothProgressText">准备中...</p>
         </div>
       </div>
+
+      <!-- 批量下载：处理完成后可一键保存到指定目录 -->
+      <div style="margin-top:14px;padding:14px;background:#0f172a;border-radius:8px;border:1px solid #334155;">
+        <p style="font-size:13px;color:#cbd5e1;margin-bottom:10px;">📥 批量下载结果图片</p>
+        <div class="form-group" style="margin-bottom:10px;">
+          <input type="text" id="batchDownloadFolder" placeholder="例如: D:\处理结果 或 C:/输出">
+          <p class="hint">选择去水印结果 / 去背景结果 / 两者，下载到指定目录的「水印」和「背景」子文件夹。</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <button class="btn btn-secondary" id="batchDownloadWm" style="flex:1;min-width:90px;">📦 去水印</button>
+          <button class="btn btn-secondary" id="batchDownloadBg" style="flex:1;min-width:90px;">📦 去背景</button>
+          <button class="btn btn-secondary" id="batchDownloadBoth" style="flex:1;min-width:90px;">📦 两者</button>
+        </div>
+        <p class="progress-text" id="batchDownloadText" style="display:none;"></p>
+      </div>
     </div>
 
   </div>
@@ -207,6 +222,6 @@
 
 <div class="toast" id="toast"></div>
 
-<script src="/static/script.js?v=2"></script>
+<script src="/static/script.js?v=3"></script>
 </body>
 </html>
