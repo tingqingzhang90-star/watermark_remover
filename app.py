@@ -98,6 +98,21 @@ class BatchDownloadRequest(BaseModel):
     source: str = "both"   # watermark | background | both
 
 
+class RunBothRequest(BaseModel):
+    """
+    同时执行去水印 + 去背景。
+    去背景会直接使用去水印的输出图片作为输入，
+    实现真正的管道串联：原图 → 去水印 → 去背景。
+    """
+    regions: List[Region]
+    folder_path: str = ""   # 去水印步骤的输入；留空则仅处理上传的样图
+    algorithm: str = "lama"  # 去水印算法: lama | telea | ns
+    inpaint_radius: int = 5
+    bg_algorithm: str = "rembg"  # 去背景算法: rembg | grabcut | threshold
+    bg_threshold_tol: int = 25
+    bg_corner_inset: int = 2
+
+
 # ---------------------------------------------------------------------------
 # 工具函数
 # ---------------------------------------------------------------------------
@@ -852,4 +867,94 @@ async def batch_download(req: BatchDownloadRequest):
         "target": str(target),
         "total_files": len([r for r in results if not r.get("skipped")]),
         "results": results,
+    }
+
+
+@app.post("/api/run-both")
+async def run_both(req: RunBothRequest):
+    """
+    同时执行去水印 + 去背景（管道模式）：
+      原图 --[去水印]--> output/ --[去背景]--> output_bg/
+
+    先按正常流程执行去水印（OUTPUT_DIR），然后直接将 OUTPUT_DIR
+    作为去背景的输入（BG_OUTPUT_DIR）。
+    """
+    # ---- Step 1: 去水印 ----
+    if req.folder_path.strip():
+        wm_folder = Path(req.folder_path.strip())
+        if not wm_folder.exists() or not wm_folder.is_dir():
+            raise HTTPException(400, f"去水印输入文件夹不存在: {req.folder_path}")
+    else:
+        if not SAMPLE_IMAGE_PATH.exists():
+            raise HTTPException(400, "请先上传样图")
+        wm_folder = ensure_single_input_folder()
+
+    wm_images = [f for f in wm_folder.iterdir() if f.is_file() and is_image(f.name)]
+    if not wm_images:
+        raise HTTPException(400, "去水印输入文件夹中未找到支持的图片文件")
+    if not SAMPLE_IMAGE_PATH.exists():
+        raise HTTPException(400, "请先上传样图并标注水印区域")
+    if not req.regions:
+        raise HTTPException(400, "水印区域为空，请先标注")
+
+    sample_img = read_image_unicode(SAMPLE_IMAGE_PATH)
+    ref_h, ref_w = sample_img.shape[:2]
+    mask = build_mask(ref_w, ref_h, req.regions)
+    if mask.sum() == 0:
+        raise HTTPException(400, "水印区域为空")
+
+    mask_path = MASK_DIR / "watermark_mask.png"
+    save_mask_image(mask, mask_path)
+
+    wm_result = None
+    if req.algorithm == "lama":
+        device = "cuda"
+        try:
+            import torch
+            if not torch.cuda.is_available():
+                device = "cpu"
+        except ImportError:
+            device = "cpu"
+        wm_result = run_lama_batch(wm_folder, mask_path, OUTPUT_DIR, device=device)
+        if wm_result.get("failed") == -1:
+            raise HTTPException(500, f"去水印失败: {wm_result.get('message', '')}")
+    else:
+        wm_results = run_opencv_batch(wm_folder, mask, OUTPUT_DIR,
+                                      req.algorithm, req.inpaint_radius)
+        ok = sum(1 for r in wm_results if r["status"] == "ok")
+        wm_result = {
+            "success": ok, "failed": len(wm_results) - ok,
+            "message": "ok",
+        }
+
+    # ---- Step 2: 去背景（直接读取去水印的输出）----
+    if req.bg_algorithm not in _REMOVE_BG_FUNCS:
+        raise HTTPException(400, f"不支持的背景去除算法: {req.bg_algorithm}")
+    if req.bg_algorithm == "rembg" and not _rembg_available():
+        raise HTTPException(500, "rembg 未安装，请先运行: .venv\\Scripts\\pip install rembg")
+
+    bg_result = run_remove_background_batch(
+        OUTPUT_DIR,        # 关键：去水印的输出直接作为去背景的输入
+        BG_OUTPUT_DIR,
+        algorithm=req.bg_algorithm,
+        tol=req.bg_threshold_tol,
+        corner_inset=req.bg_corner_inset,
+    )
+    bg_ok = sum(1 for r in bg_result if r["status"] == "ok")
+
+    return {
+        "message": "ok",
+        "watermark": {
+            "total": wm_result.get("success", 0) + wm_result.get("failed", 0),
+            "success": wm_result.get("success", 0),
+            "failed": wm_result.get("failed", 0),
+            "algorithm": req.algorithm,
+        },
+        "background": {
+            "total": len(bg_result),
+            "success": bg_ok,
+            "failed": len(bg_result) - bg_ok,
+            "algorithm": req.bg_algorithm,
+            "note": "输入来自去水印输出目录（output/）",
+        },
     }

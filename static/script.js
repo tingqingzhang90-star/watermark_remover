@@ -537,50 +537,45 @@
         toast('请先标注水印区域', 'error');
         return;
       }
-      const fpWm = folderPath.value.trim();
-      const fpBg = bgFolderPath.value.trim();
 
       bothProcessBtn.disabled = true;
       bothProgressWrap.style.display = 'block';
-      bothProgressFill.style.width = '5%';
-      bothProgressText.textContent = '▶ 第 1/2 步：去水印...';
-      bothProgressFill.style.width = '15%';
+      bothProgressFill.style.width = '10%';
+      bothProgressText.textContent = '▶ 第 1 步：去水印...';
 
-      let wmResult = null;
-      let bgResult = null;
       try {
-        wmResult = await callApi('/api/process-folder', {
-          regions: regions,
-          folder_path: fpWm,
-          algorithm: algorithmEl.value,
-          inpaint_radius: parseInt(radius.value),
+        const res = await fetch('/api/run-both', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            regions: regions,
+            folder_path: folderPath.value.trim(),
+            algorithm: algorithmEl.value,
+            inpaint_radius: parseInt(radius.value),
+            bg_algorithm: bgAlgorithm.value,
+            bg_threshold_tol: parseInt(bgTol.value),
+            bg_corner_inset: parseInt(bgTol.value),
+          }),
         });
-        bothProgressFill.style.width = '55%';
-        bothProgressText.textContent =
-          `✔ 第 1 步完成（${wmResult.success}/${wmResult.total}）。▶ 第 2/2 步：去背景...`;
-
-        bgResult = await callApi('/api/remove-background', {
-          algorithm: bgAlgorithm.value,
-          folder_path: fpBg,
-          threshold_tol: parseInt(bgTol.value),
-          corner_inset: parseInt(bgTol.value),
-        });
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || '执行失败');
+        }
+        const data = await res.json();
         bothProgressFill.style.width = '100%';
+        const wm = data.watermark;
+        const bg = data.background;
         bothProgressText.textContent =
-          `✔ 全部完成！去水印 ${wmResult.success}/${wmResult.total} 张 + 去背景 ${bgResult.success}/${bgResult.total} 张`;
+          `✔ 全部完成！去水印 ${wm.success}/${wm.total} 张 + 去背景 ${bg.success}/${bg.total} 张`;
         toast(
-          `同时执行完成：去水印 ${wmResult.success} 张，去背景 ${bgResult.success} 张`,
+          `✅ 管道执行完成：去水印 ${wm.success} 张 → 去背景 ${bg.success} 张`,
           'success'
         );
-        // 刷新两边的结果预览
         loadResults();
         loadBgResults();
       } catch (e) {
         bothProgressText.textContent = '执行失败：' + e.message;
         toast('同时执行失败：' + e.message, 'error');
-        // 部分完成时也刷新一下
-        if (wmResult) loadResults();
-        if (bgResult) loadBgResults();
       } finally {
         bothProcessBtn.disabled = false;
       }
